@@ -1,0 +1,13 @@
+baseline,metric,n,mean_diff,std_diff,ci95_low,ci95_high
+zigzag,pct_detected_before_deadline,500,10.8251,6.9867,10.2127,11.4375
+zigzag,avg_detection_time_s,500,-210.1158,142.3270,-222.5913,-197.6402
+zigzag,late_detections,500,-2.2100,1.3790,-2.3309,-2.0891
+probability_first,pct_detected_before_deadline,500,10.1664,6.3688,9.6082,10.7247
+probability_first,avg_detection_time_s,500,-138.0812,98.1696,-146.6861,-129.4762
+probability_first,late_detections,500,-2.1260,1.4206,-2.2505,-2.0015
+most_urgent_first,pct_detected_before_deadline,500,-0.3307,1.3635,-0.4502,-0.2111
+most_urgent_first,avg_detection_time_s,500,-419.1121,118.7124,-429.5177,-408.7065
+most_urgent_first,late_detections,500,-0.0060,0.0773,-0.0128,0.0008
+floodfirst_no_urgency,pct_detected_before_deadline,500,4.5102,4.6608,4.1016,4.9187
+floodfirst_no_urgency,avg_detection_time_s,500,91.7136,82.4934,84.4827,98.9444
+floodfirst_no_urgency,late_detections,500,-0.9760,1.0166,-1.0651,-0.8869

@@ -1,0 +1,271 @@
+FloodFirst: how it works and why
+
+Project explanation, working draft
+
+1. The idea in brief
+
+FloodFirst is a software simulation of a search drone over a flooded village. After every scan it decides which building to check next, based on how likely someone is there, how well the camera can spot them, how soon the water will reach them, how long the check takes and whether the drone can still get home.
+
+Goal: increase the number of stranded people found before their danger deadline.
+
+Why it matters: covering the most ground is not the same as helping the most people. A sweep can spend its battery on empty places while a low building is about to go under.
+
+All numbers in this document are starting assumptions for the simulation, not measured rescue data. Change them as you learn more.
+
+2. The simulated world
+
+The map
+
+The village is a square about 500 m on each side, stored as a grid of 10 m cells. Each cell has a ground height. Some cells contain buildings.
+
+Why a grid: it is easy to store in a NumPy array, draw in Pygame and check by eye.
+
+Buildings
+
+Each building stores:
+
+- its position
+- its ground height
+- its refuge height, which is how far above the ground people can stand, such as a roof
+- the estimated probability that someone is there
+- whether someone has been found there
+
+For simplicity, each building holds at most one group of people. The drone searches buildings, not every cell, because that is where people are assumed to shelter.
+
+Water
+
+The water level starts at W0 and rises at a steady rate k:
+
+water(t) = W0 + k × t
+
+The same level applies everywhere. This ignores currents, drainage and terrain that blocks water. It is a deliberate first simplification: you can check it by hand, and you can replace it later without changing the planner.
+
+Danger deadline
+
+A building becomes dangerous when water comes within a safety margin m of the refuge height:
+
+deadline = (ground height + refuge height − m − W0) / k
+
+Example: ground 1 m, roof 3 m, margin 0.5 m, starting water 2 m and rise rate 0.005 m per second give (1 + 3 − 0.5 − 2) / 0.005 = 300 seconds.
+
+This is the time until the location is treated as dangerous. It is not a prediction of how long a person survives.
+
+Truth and belief
+
+The simulator keeps two separate things:
+
+- Truth: where people really are. Only the simulator can read it.
+- Belief: the probability the planner assigns to each building.
+
+Why: if the planner could see the truth, every result would be meaningless.
+
+3. The drone
+
+| Setting | Starting value | Why it exists |
+| Speed | 10 m/s | Sets travel time |
+| Scan time | 20 s per building | Looking takes time |
+| Battery | 20 minutes of flight | Forces choices |
+| Reserve | 20% | Protects the return trip |
+| Battery swap | 2 minutes | Allows more than one trip |
+| Mission length | 40 minutes | Gives every planner the same limit |
+
+Battery is measured as flight seconds, and hovering costs the same as flying. Wind could later be added as an extra cost.
+
+The drone flies straight between points, above all obstacles. Straight-line distance is therefore enough, and no pathfinding algorithm is needed yet.
+
+Return rule: a building is allowed only if the remaining usable battery covers flying there, scanning it and flying back to base. When no building passes, the drone returns, swaps its battery and launches again.
+
+4. The camera
+
+The camera is imperfect. If someone is present, it detects them with probability d, starting at 0.8. So it misses them one time in five.
+
+The first version has no false alarms: it never reports a person in an empty building. This keeps the logic simple.
+
+Why model misses: without them, one visit would settle every building, and the drone would never have a reason to go back.
+
+5. Updating belief after a scan
+
+If the camera finds someone, the building is marked as found and removed from the list.
+
+If it finds nothing, the probability goes down, but not to zero. Bayes’ rule gives:
+
+new p = p × (1 − d) / (1 − p × d)
+
+The top line is the chance that someone is there and was missed. The bottom line is the total chance of seeing nothing.
+
+Example: with p = 0.5 and d = 0.8, the new value is 0.5 × 0.2 / (1 − 0.4) = 0.17. A second empty scan lowers it to about 0.04.
+
+If you later add false alarms at rate f, the update after seeing nothing becomes p(1 − d) / [p(1 − d) + (1 − p)(1 − f)]. A detection then also needs a probability update and possibly a confirming visit.
+
+6. The FloodFirst planner
+
+Step 1: remove impossible choices
+
+Drop a building if any of these is true:
+
+- someone has already been found there
+- the drone cannot arrive and finish scanning before the deadline
+- the drone could not get home afterwards on its usable battery
+
+Step 2: measure urgency
+
+Slack is the spare time left after arriving and scanning:
+
+slack = deadline − (time now + travel time + scan time)
+
+urgency = 300 / (300 + slack)
+
+Urgency is 1 when there is no spare time, 0.5 with five minutes spare and close to 0 when the deadline is far away. The value 300 is a setting you can tune.
+
+Step 3: score each building
+
+score = p × d × urgency / (travel time + scan time)
+
+| Part | What it does |
+| p | Favours places where people are likely |
+| d | Accounts for the camera’s chance of spotting them |
+| urgency | Favours places that will soon be dangerous |
+| dividing by time | Favours choices that use less of the mission |
+
+With one camera, d is the same for every building and does not change the ranking. It starts to matter if visibility differs, for example under trees or at dusk.
+
+Step 4: go to the highest score, then decide again
+
+The drone commits to one building only. After the scan it updates belief, time and battery, and scores everything again.
+
+Why one step at a time: replanning happens naturally, and the code stays small. The weakness is that it can miss a better order of several visits. This is called a greedy method, and it does not guarantee the best result.
+
+When conditions change
+
+If the rise rate changes, recalculate all deadlines. If this happens mid-flight, score again immediately from the drone’s current position.
+
+7. Worked example
+
+Time is 0, camera detection is 0.8 and the battery is sufficient for all three.
+
+| Building | p | Travel | Deadline | Result |
+| A | 0.7 | 60 s | 1500 s | score about 0.0012 |
+| B | 0.5 | 40 s | 240 s | score about 0.0042 |
+| C | 0.9 | 100 s | 100 s | impossible |
+
+B wins. It is less likely to be occupied than A, but it is closer and much more urgent. C has the highest probability, but travel plus scan takes 120 seconds and its deadline is 100.
+
+If B’s scan finds nothing, its probability falls to 0.17 and everything is scored again from B.
+
+In a real response, a place like C should be reported to rescuers straight away, not forgotten. Add it to an alert list on the dashboard: buildings the drone cannot reach in time.
+
+8. What FloodFirst is compared against
+
+| Planner | How it chooses | What it tests |
+| Zig-zag | Visits buildings strip by strip, then repeats | Is planning better than sweeping? |
+| Probability first | Highest current p | Is probability alone enough? |
+| Most urgent first | Earliest deadline it can still meet, skipping buildings whose p is below 0.05 | Is urgency alone enough? |
+| FloodFirst without urgency | p × d / time | Does the urgency term actually help? |
+| FloodFirst | Full score | The proposed method |
+
+All planners use the same map, camera, battery rule and belief updates. Only the way they choose differs.
+
+In the worked example, probability first would fly to C and arrive too late. Most urgent first would skip C and also pick B, so one example cannot show that FloodFirst is better. Only many runs can.
+
+9. Measuring success
+
+Main measure: the percentage of stranded people detected before their deadline.
+
+| Other measure | What it tells you |
+| Average detection time | How quickly people are found |
+| People never found | What the planner misses |
+| Battery used per person found | Efficiency |
+| Safe return rate | Whether the return rule works; it should be 100% |
+| Buildings visited | How widely it searched |
+
+Average detection time only counts people who were found, so always read it next to the number missed.
+
+10. Running fair experiments
+
+1. Generate a random village from a numbered seed: buildings, heights, probabilities, people and water rate.
+2. Run every planner on that same village. Fix the camera’s luck too, so that the second visit to a building gives the same outcome for every planner that makes it.
+3. Tune settings such as the urgency value on one set of seeds.
+4. Report results on 500 different seeds.
+5. For each seed, subtract each baseline’s result from FloodFirst’s. Report the average difference with a 95% confidence interval.
+
+Then test what happens when assumptions are wrong:
+
+- the planner’s probabilities are noisy or biased
+- the water rises faster than the planner expects
+- the camera detects less often than assumed
+- the battery is smaller or the village larger
+
+This matters because a simulation where the planner’s assumptions are exactly right is the easiest possible case.
+
+If FloodFirst does not win, report that and examine why. It is still a valid result.
+
+11. Software design
+
+| Module | Job |
+| world.py | Map, buildings, water and hidden truth |
+| drone.py | Position, movement, battery and swaps |
+| camera.py | Simulated detection |
+| belief.py | Probability updates |
+| planners.py | All five choosing methods |
+| simulate.py | The mission loop |
+| view.py | Pygame display |
+| experiments.py | Repeated runs and graphs |
+
+Use Python, NumPy, Pygame and Matplotlib. Keeping the display separate lets experiments run without drawing anything, which is much faster.
+
+The mission loop is: choose a building, fly, scan, update belief, check deadlines and battery, then repeat until the mission time ends.
+
+12. The dashboard and demo
+
+The screen shows the village, rising water, the drone and its path, battery, time, building probabilities, the alert list and people found. It never shows hidden people unless you switch on a reveal view after the mission.
+
+For the demo, show zig-zag and FloodFirst side by side on the same village. These are two separate runs, not two cooperating drones. Then show the graph from hundreds of runs, because one run can be lucky.
+
+13. Build order
+
+1. Map, buildings, water and deadlines. Check the deadline example by hand.
+2. Drone movement, battery and return rule.
+3. Camera and Bayesian update.
+4. Zig-zag planner and the first complete mission.
+5. The other four planners.
+6. Display.
+7. Experiments, graphs and report.
+
+Each stage should run before you start the next.
+
+14. Existing work
+
+Probability-based drone search is an established idea. SAREnv offers a dataset and benchmark for wilderness search, and DSSE simulates drone swarms searching at sea.
+
+FloodFirst’s focus is search order under rising water and limited battery. Do not claim it is the first such system without a proper literature search.
+
+15. Limits
+
+- The flood, people, camera and flight are all simulated.
+- Water is assumed to rise evenly and predictably.
+- Starting probabilities are invented unless real occupancy data is added.
+- Finding someone is not the same as rescuing them.
+- A better score in simulation does not show the system is ready for real use.
+
+16. Later extensions
+
+Add these only after the core works:
+
+- multiple cooperating drones that do not visit the same building
+- real elevation and building data
+- a more realistic flood model
+- person detection on aerial images
+- no-fly zones and tall obstacles, using A* pathfinding
+- wind and changing visibility
+- rescue boat assignment
+- flying the routes in PX4 with Gazebo
+
+17. Questions your guide may ask
+
+Why not machine learning? A written scoring rule can be explained and tested with no training data. Learning can be compared against it later.
+
+Why is this better than a zig-zag? It is a hypothesis until your experiments show it.
+
+Where do the probabilities come from? They are simulated estimates, and you test what happens when they are wrong.
+
+What is your own contribution? The deadline-aware scoring rule, the flood simulation and the comparison.
